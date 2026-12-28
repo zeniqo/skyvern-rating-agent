@@ -10,7 +10,7 @@ import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
-MODEL = "gemini-2.5-flash-lite"
+MODEL = "gemini-flash-lite-latest"
 # Honest browsing: no Playwright/Selenium on PythonAnywhere free, but a real
 # Chromium binary (/usr/bin/chromium) is present and headless rendering was
 # tested in the console. The agent renders the main page in Chromium at a
@@ -96,8 +96,8 @@ def browse(url):
     """Render/open the page, then follow its inner links one by one."""
     resp = requests.get(url, timeout=20, headers=HEADERS)
     resp.raise_for_status()
-    rendered = render_with_chromium(resp.url)
-    html = rendered or (resp.text or "")
+    raw_html = "text/plain" in resp.headers.get("Content-Type", "") and (resp.text or "").lstrip().lower().startswith(("<!doctype html", "<html")); rendered = None if raw_html else render_with_chromium(resp.url)
+    html = (resp.text or "") if raw_html else (rendered or (resp.text or ""))
     text = page_text(html)
     parser = LinkParser()
     try:
@@ -137,7 +137,7 @@ def browse(url):
         "final_url": resp.url,
         "http_status": resp.status_code,
         "title": parser.title[:200],
-        "rendered_by_chromium": bool(rendered),
+        "rendered_by_chromium": bool(rendered), "source_is_raw_html": bool(raw_html),
         "has_ad_disclosure": ("#ad" in low) or ("disclosure" in low) or ("affiliate" in low and "commission" in low),
         "has_ad_hashtag": "#ad" in low,
         "prices_found": re.findall(r"\$\s?[0-9][0-9,]*(?:\.[0-9]{2})?", text)[:10],
