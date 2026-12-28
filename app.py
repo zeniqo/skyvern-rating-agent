@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
@@ -9,11 +11,12 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 MODEL = "gemini-2.5-flash-lite"
-# Honest browsing method: PythonAnywhere free has no Playwright/Chromium browser
-# engine available to this app, so this is human-like link-following over HTTP:
-# open the page like a mobile visitor (US locale), read it, then open each
-# inner link one by one and record what really happened. Never claim a real
-# browser rendered the page. Links outside the free whitelist are reported
+# Honest browsing: no Playwright/Selenium on PythonAnywhere free, but a real
+# Chromium binary (/usr/bin/chromium) is present and headless rendering was
+# tested in the console. The agent renders the main page in Chromium at a
+# mobile viewport (390x844, en-US) when possible, falls back to plain HTTP
+# and says so, then opens each inner link one by one over HTTP and records
+# what really happened. Links outside the free whitelist are reported
 # truthfully as could-not-open, never invented.
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
@@ -73,11 +76,28 @@ def page_text(html):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def render_with_chromium(url):
+    exe = shutil.which("chromium") or shutil.which("chromium-browser")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--headless", "--no-sandbox", "--disable-gpu", "--lang=en-US",
+             "--window-size=390,844", "--virtual-time-budget=8000", "--dump-dom", url],
+            capture_output=True, text=True, timeout=35)
+        if out.stdout and len(out.stdout) > 200:
+            return out.stdout
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
+
+
 def browse(url):
-    """Open the page, then follow its inner links one by one."""
+    """Render/open the page, then follow its inner links one by one."""
     resp = requests.get(url, timeout=20, headers=HEADERS)
     resp.raise_for_status()
-    html = resp.text or ""
+    rendered = render_with_chromium(resp.url)
+    html = rendered or (resp.text or "")
     text = page_text(html)
     parser = LinkParser()
     try:
@@ -117,6 +137,7 @@ def browse(url):
         "final_url": resp.url,
         "http_status": resp.status_code,
         "title": parser.title[:200],
+        "rendered_by_chromium": bool(rendered),
         "has_ad_disclosure": ("#ad" in low) or ("disclosure" in low) or ("affiliate" in low and "commission" in low),
         "has_ad_hashtag": "#ad" in low,
         "prices_found": re.findall(r"\$\s?[0-9][0-9,]*(?:\.[0-9]{2})?", text)[:10],
@@ -128,8 +149,10 @@ def browse(url):
         "links_checked": checked,
         "links_not_checked": [l["url"] for l in links[MAX_LINKS:]],
         "text_length": len(text),
-        "browsing_method": "human-like link-following over HTTP with mobile US-locale headers; no Playwright/Chromium rendering on PythonAnywhere free",
-        "request_locale": "en-US (Accept-Language header); server IP location: see /whereami",
+        "browsing_method": ("real Chromium headless render at mobile viewport 390x844 (en-US), then human-like link-following over HTTP; no Playwright/Selenium"
+                            if rendered else
+                            "Chromium render failed/unavailable, plain HTTP fetch with mobile US-locale headers, then link-following; no Playwright/Selenium"),
+        "request_locale": "en-US; server IP location: see /whereami",
     }
     return text, checks
 
@@ -143,15 +166,15 @@ def home():
 @app.get("/whereami")
 def whereami():
     attempts = []
-    for svc in ("https://ipapi.co/json/", "https://ipinfo.io/json", "https://api.ipify.org?format=json"):
+    for svc in ("https://ipinfo.io/json", "https://api.ipify.org?format=json", "https://ipapi.co/json/"):
         try:
             r = requests.get(svc, timeout=10, headers=HEADERS)
             attempts.append({"service": svc, "status": r.status_code, "body": r.text[:500]})
-            if r.status_code == 200:
+            if r.status_code == 200 and '"country"' in r.text:
                 return jsonify({"server_ip_location_proof": attempts[-1], "attempts": attempts})
         except requests.RequestException as exc:
             attempts.append({"service": svc, "error": "খুলতে পারি নাই: %s" % str(exc)[:200]})
-    return jsonify({"error": "আমি পারি না: IP location service খুলতে পারি নাই (free whitelist হতে পারে)", "attempts": attempts}), 502
+    return jsonify({"error": "আমি পারি না: IP location service থেকে দেশ যাচাই করা যায়নি", "attempts": attempts}), 502
 
 
 @app.route("/rate", methods=["GET", "POST"])
@@ -179,7 +202,6 @@ def rate():
         rating = json.loads(gemini.json()["candidates"][0]["content"]["parts"][0]["text"])
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         return jsonify({"error": "আমি পারি না: Gemini থেকে রেটিং পাওয়া যায়নি (%s)" % exc, "checks": checks}), 502
-    # Deterministic auto-fail enforcement from real browsing evidence.
     auto_fail = list(rating.get("auto_fail") or [])
     for c in checks["links_checked"]:
         if c.get("result") == "broken":
