@@ -198,7 +198,7 @@ def rate():
             "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % MODEL,
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json=payload, timeout=60)
-        gemini = gemini if gemini.status_code < 500 else (lambda g: g if g.status_code < 500 else requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=payload, timeout=60))(requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=payload, timeout=60)); gemini.raise_for_status()
+        gemini = gemini if gemini.status_code < 500 else (lambda g: g if g.status_code < 500 else requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=payload, timeout=60))(requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=payload, timeout=60)); gemini.raise_for_status()
         rating = json.loads(gemini.json()["candidates"][0]["content"]["parts"][0]["text"])
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         return jsonify({"error": "আমি পারি না: Gemini থেকে রেটিং পাওয়া যায়নি (%s)" % exc, "checks": checks}), 502
